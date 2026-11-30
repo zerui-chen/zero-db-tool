@@ -60,3 +60,51 @@ describe("plugin entry", () => {
 		expect(result.text).toContain("DB_CONFIRMATION_REQUIRED");
 	});
 });
+
+describe("http route trust", () => {
+	type Route = { kind: string; path: string; handler: (req: unknown, res: unknown) => Promise<void> };
+	const applyRoute = (rejection: number | undefined): Route => {
+		let route: Route | undefined;
+		const ctx = {
+			tools: { register: () => {} },
+			webServer: { register: (options: Route) => { route = options; return () => {}; } },
+			sessions: { get: () => undefined },
+			connection: { requestRejection: () => rejection },
+			get: () => undefined,
+			effect: () => {},
+			logger: {},
+		};
+		plugin.apply(ctx as never);
+		return route!;
+	};
+	const request = (host: string) => ({
+		method: "GET",
+		url: "/zero-db-tool/api/connections",
+		headers: { host, origin: `http://${host}` },
+	});
+	const response = () => {
+		const res = {
+			statusCode: 0,
+			body: "",
+			setHeader: () => {},
+			end: (body?: string) => { res.body = body ?? ""; },
+		};
+		return res;
+	};
+
+	it("serves a non-loopback deployment authority the connection service accepts", async () => {
+		const route = applyRoute(undefined);
+		const res = response();
+		await route.handler(request("dev.4one.paic.com.cn:9666"), res);
+		expect(res.statusCode).toBe(200);
+		expect(res.body).toContain('"ok":true');
+	});
+
+	it("keeps the connection service rejection authoritative", async () => {
+		const route = applyRoute(403);
+		const res = response();
+		await route.handler(request("dev.4one.paic.com.cn:9666"), res);
+		expect(res.statusCode).toBe(403);
+		expect(res.body).toContain("FORBIDDEN");
+	});
+});

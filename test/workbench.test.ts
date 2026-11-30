@@ -129,7 +129,7 @@ describe("browse and schema", () => {
 describe("http api", () => {
 	it("serves connections over a loopback server and rejects a foreign Host", async () => {
 		const server = createServer((req, res) => {
-			void handleRequest(req, res, service, { trustedHosts: [], version: "0.1.0" });
+			void handleRequest(req, res, service, { version: "0.1.0" });
 		});
 		await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
 		const address = server.address();
@@ -163,7 +163,7 @@ describe("http api", () => {
 
 	it("allows INSERT, challenges UPDATE once, and refuses DELETE", async () => {
 		const server = createServer((req, res) => {
-			void handleRequest(req, res, service, { trustedHosts: [], version: "0.1.0" });
+			void handleRequest(req, res, service, { version: "0.1.0" });
 		});
 		await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
 		const address = server.address();

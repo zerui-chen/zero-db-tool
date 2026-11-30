@@ -44,20 +44,12 @@ export function apply(ctx: PluginContext): void {
 	const registry = new DbConnectionRegistry(root);
 	const service = new WorkbenchService(registry);
 
-	const trustedHosts = (): string[] => {
-		try {
-			const startup = ctx.get?.("webStartup", true) as { trustedHosts?: string[] } | undefined;
-			const runtime = ctx.get?.("webRuntime", true) as { trustedHosts?: string[] } | undefined;
-			return Array.isArray(startup?.trustedHosts) ? startup.trustedHosts : Array.isArray(runtime?.trustedHosts) ? runtime.trustedHosts : [];
-		} catch {
-			return [];
-		}
-	};
-
 	const unregister = ctx.webServer?.register({
 		kind: "prefix",
 		path: API_PREFIX,
 		handler: async (req, res) => {
+			// 唯一的信任/认证口径：connection 服务用自己的 trustedHosts（连接行配置）+
+			// bind 地址做 Host/Origin 栅栏，并校验浏览器凭据。插件不再另读 webStartup。
 			const rejection = ctx.connection?.requestRejection?.(req);
 			if (rejection !== undefined) {
 				const response = res as { statusCode: number; setHeader: (name: string, value: string) => void; end: (body: string) => void };
@@ -76,7 +68,7 @@ export function apply(ctx: PluginContext): void {
 				req as Parameters<typeof handleRequest>[0],
 				res as Parameters<typeof handleRequest>[1],
 				service,
-				{ trustedHosts: trustedHosts(), version },
+				{ version },
 			);
 		},
 	});

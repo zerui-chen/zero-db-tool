@@ -31,44 +31,8 @@ function takeChallenge(id: string, connection: string, sql: string): void {
 }
 
 export type HttpOptions = {
-	trustedHosts: string[];
 	version: string;
 };
-
-function isLoopbackHostname(hostname: string): boolean {
-	const host = String(hostname ?? "").replace(/^\[|\]$/g, "").toLowerCase();
-	return host === "localhost" || host === "127.0.0.1" || host === "::1";
-}
-
-function originHostPort(origin: string): { host: string; port: string } | null {
-	try {
-		const url = new URL(origin);
-		return { host: url.hostname.replace(/^\[|\]$/g, "").toLowerCase(), port: url.port || (url.protocol === "https:" ? "443" : "80") };
-	} catch {
-		return null;
-	}
-}
-
-/** Host must be loopback or trusted; when Origin/Referer exists it must match. */
-export function isTrustedRequest(req: IncomingMessage, trustedHosts: string[]): boolean {
-	const hostHeader = req.headers.host;
-	if (!hostHeader) return false;
-	let host: URL;
-	try { host = new URL(`http://${hostHeader}`); } catch { return false; }
-	const reqHost = host.hostname.replace(/^\[|\]$/g, "").toLowerCase();
-	const trusted = Array.isArray(trustedHosts) ? trustedHosts : [];
-	const hostOk = isLoopbackHostname(reqHost) || trusted.some((entry) => entry === hostHeader || entry === host.hostname || entry === host.host);
-	if (!hostOk) return false;
-	const origin = String(req.headers.origin ?? req.headers.referer ?? "");
-	if (origin === "") return true;
-	const parsed = originHostPort(origin);
-	if (!parsed) return false;
-	if (isLoopbackHostname(parsed.host) && isLoopbackHostname(reqHost)) {
-		const reqPort = host.port || "80";
-		return parsed.port === "" || parsed.port === reqPort;
-	}
-	return trusted.some((entry) => entry === parsed.host || entry === origin || entry === `${parsed.host}:${parsed.port}`);
-}
 
 function send(res: ServerResponse, status: number, payload: unknown): void {
 	res.statusCode = status;
@@ -116,11 +80,12 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> 
 	}
 }
 
+/**
+ * 信任（Host/Origin）与浏览器认证由 ctx.connection.requestRejection 统一裁决，
+ * 本模块不再维护第二套 trustedHosts：两套口径不一致时会把已授权的部署域名误杀成 403。
+ * 调用方必须先把 requestRejection 的结果落地，再进入 handleRequest。
+ */
 export async function handleRequest(req: IncomingMessage, res: ServerResponse, service: WorkbenchService, options: HttpOptions): Promise<void> {
-	if (!isTrustedRequest(req, options.trustedHosts)) {
-		send(res, 403, { ok: false, error: { code: "FORBIDDEN", message: "untrusted request origin" } });
-		return;
-	}
 	const rawUrl = req.url ?? "/";
 	const queryIndex = rawUrl.indexOf("?");
 	const rawPath = queryIndex === -1 ? rawUrl : rawUrl.slice(0, queryIndex);
