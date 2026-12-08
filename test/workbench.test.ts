@@ -59,6 +59,19 @@ describe("queries", () => {
 		expect(result.rowCount).toBe(2);
 	});
 
+	it("caps read rows instead of materializing the whole table", async () => {
+		const seed = new DatabaseSync(databaseFile);
+		seed.exec("CREATE TABLE big (id INTEGER PRIMARY KEY, value TEXT)");
+		seed.exec("WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM seq WHERE i < 100000) INSERT INTO big (id, value) SELECT i, 'v' || i FROM seq");
+		seed.close();
+		const page = await service.queryPage("main", "SELECT * FROM big", 500);
+		expect(page.rowCount).toBe(500);
+		expect(page.truncated).toBe(true);
+		const tool = await service.query("main", "SELECT * FROM big", "json", 50);
+		expect(tool.rowCount).toBe(50);
+		expect(tool.truncated).toBe(true);
+	});
+
 	it("rejects writes through the read path", async () => {
 		await expect(service.query("main", "DELETE FROM users")).rejects.toThrow(/not read-only/);
 	});

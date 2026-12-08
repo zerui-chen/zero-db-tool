@@ -32,6 +32,7 @@ export const SQL_EXEC_TIMEOUT_MS = 60_000;
 export const SQL_MAX_ROWS_DEFAULT = 200;
 export const SQL_MAX_ROWS_LIMIT = 1_000;
 const STATS_TABLE_LIMIT = 100;
+const HEALTH_PROBE_TIMEOUT_MS = 1_500;
 
 export type QueryFormat = "json" | "table" | "csv";
 
@@ -131,7 +132,14 @@ export class WorkbenchService {
 				const handle = await this.registry.connect(connection);
 				if (isSqliteHandle(handle)) {
 					const stmt = handle.prepare(statements[0]!.trim());
-					return { columns: stmt.columns().map((column) => column.name), all: stmt.all() as Array<Record<string, unknown>> };
+					// 逐行取到上限即停：SELECT * FROM 大表时不能先把整表读进内存再截断，
+					// 同步驱动会卡住整个 DSH 事件循环。
+					const all: Array<Record<string, unknown>> = [];
+					for (const row of stmt.iterate()) {
+						all.push(row as Record<string, unknown>);
+						if (all.length > safeLimit) break;
+					}
+					return { columns: stmt.columns().map((column) => column.name), all };
 				}
 				const rows = await handle.query(statements[0]!.trim());
 				return { columns: rows.length > 0 ? Object.keys(rows[0] as object) : [], all: rows };
@@ -209,22 +217,25 @@ export class WorkbenchService {
 	}
 
 	async health(): Promise<Array<{ name: string; engine: string; ok: boolean; elapsedMs?: number; code?: string; message?: string }>> {
-		const results = [];
-		for (const summary of this.registry.list()) {
+		// 并行探活并设上限：某个库不可达时不能拖住整个连接列表，也不能让 UI 一直转圈。
+		return Promise.all(this.registry.list().map(async (summary) => {
 			try {
-				const probe = await this.registry.test(summary.name);
-				results.push({ name: summary.name, engine: summary.engine, ok: true, elapsedMs: probe.elapsedMs });
+				const probe = await this.withTimeout(
+					this.registry.test(summary.name),
+					HEALTH_PROBE_TIMEOUT_MS,
+					() => this.registry.evict(summary.name),
+				);
+				return { name: summary.name, engine: summary.engine, ok: true, elapsedMs: probe.elapsedMs };
 			} catch (error) {
-				results.push({
+				return {
 					name: summary.name,
 					engine: summary.engine,
 					ok: false,
 					code: error instanceof DbConnectionError ? error.code : "DB_ENGINE_ERROR",
 					message: error instanceof Error ? error.message : String(error),
-				});
+				};
 			}
-		}
-		return results;
+		}));
 	}
 
 	private async withReconnect<T>(connection: string, operation: () => Promise<T>): Promise<T> {

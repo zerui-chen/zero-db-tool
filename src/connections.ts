@@ -849,7 +849,18 @@ export class DbConnectionRegistry {
 		selectedDatabase?: string,
 	): Promise<DbQueryPage> {
 		const safeMaxRows = Number.isInteger(maxRows) ? Math.min(Math.max(maxRows, 1), 500) : 500;
-		const rows = await this.queryWithReconnect(name, (handle) => handle.query(sql), selectedDatabase);
+		const rows = await this.queryWithReconnect(name, async (handle) => {
+			if (!isSqliteHandle(handle)) return handle.query(sql);
+			// SQLite 驱动是同步的：先 all() 再截断会把整表读进内存并卡住事件循环，
+			// 这里逐行迭代，达到上限立即停止。
+			const stmt = handle.prepare(sql);
+			const page: Array<Record<string, unknown>> = [];
+			for (const row of stmt.iterate()) {
+				page.push(row as Record<string, unknown>);
+				if (page.length > safeMaxRows) break;
+			}
+			return page;
+		}, selectedDatabase);
 		const limited = rows.slice(0, safeMaxRows);
 		const columns = limited.length > 0 ? Object.keys(limited[0] as object) : [];
 		return {

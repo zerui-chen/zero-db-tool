@@ -1,7 +1,7 @@
 /**
  * DBeaver / Navicat 式右侧栏工作台：连接下拉 + 对象树 + 数据/结构/SQL。
  */
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import {
 	App, Button, Card, Dropdown, Empty, Flex, Form, Input, InputNumber, Modal, Popconfirm,
 	Drawer, Radio, Select, Space, Splitter, Switch, Table, Tabs, Tag, Tooltip, Tree, Typography, theme,
@@ -58,7 +58,7 @@ function download(name: string, text: string, type?: string): void {
 	URL.revokeObjectURL(url);
 }
 
-export function AntdWorkbench(): React.JSX.Element {
+function Workbench(): React.JSX.Element {
 	const { message, modal } = App.useApp();
 	const { token } = theme.useToken();
 	const [connections, setConnections] = useState<Connection[]>([]);
@@ -163,13 +163,21 @@ export function AntdWorkbench(): React.JSX.Element {
 			setPage(payload.result);
 			setTable(tableName);
 			setDatabase(db);
-			void api.indexes(name, tableName, db || undefined)
-				.then((indexPayload) => setIndexes(indexPayload.indexes ?? []))
-				.catch(() => setIndexes([]));
+			setIndexes([]);
 		} catch (cause) {
 			message.error(cause instanceof Error ? cause.message : String(cause));
 		} finally { setLoading(""); }
 	}, [message, pageSize]);
+
+	// 索引属于「结构」页签：只有它真正可见时才查元数据，避免每次点表都多打一轮数据库。
+	useEffect(() => {
+		if (mode !== "schema" || !active || !table) return;
+		let alive = true;
+		void api.indexes(active.name, table, database || undefined)
+			.then((payload) => { if (alive) setIndexes(payload.indexes ?? []); })
+			.catch(() => { if (alive) setIndexes([]); });
+		return () => { alive = false; };
+	}, [mode, active, table, database]);
 
 	const selectConnection = useCallback(async (name: string) => {
 		const connection = connections.find((item) => item.name === name);
@@ -345,8 +353,11 @@ export function AntdWorkbench(): React.JSX.Element {
 		}
 	}
 
+	// 搜索输入用延迟值过滤，几千张表时打字也不会卡住输入框。
+	const deferredSearch = useDeferredValue(search);
+
 	const treeData: DataNode[] = useMemo(() => {
-		const query = search.trim().toLowerCase();
+		const query = deferredSearch.trim().toLowerCase();
 		const nodes: DataNode[] = [];
 		for (const db of databases) {
 			const tables = tablesByDb[db] ?? [];
@@ -369,25 +380,36 @@ export function AntdWorkbench(): React.JSX.Element {
 
 		}
 		return nodes;
-	}, [databases, tablesByDb, search]);
+	}, [databases, tablesByDb, deferredSearch]);
 
+	// 固定列宽 + 单表布局：表头与数据在同一张表格里，横向滚动时列名不会和数据错位。
+	const COLUMN_WIDTH = 176;
 	const dataColumns: ColumnsType<Record<string, unknown>> = useMemo(() => {
 		const columns: ColumnSummary[] = page?.columns ?? [];
 		if (columns.length > 0) {
 			const mapped = columns.map((column) => ({
-				title: <Space size={4}><span>{column.name}</span>{column.primaryKey ? <Tag color="gold" style={{ marginInlineEnd: 0 }}>PK</Tag> : null}</Space>,
-				dataIndex: column.name, key: column.name, ellipsis: true,
-				render: (value: unknown) => <span onDoubleClick={() => copyValue(value)} title={cell(value)}>{cell(value)}</span>,
+				title: (
+					<span className="dbw-col-head">
+						<span className="dbw-col-name">{column.name}</span>
+						{column.primaryKey ? <span className="dbw-pk">PK</span> : null}
+					</span>
+				),
+				dataIndex: column.name, key: column.name, ellipsis: true, width: COLUMN_WIDTH,
+				render: (value: unknown) => { const text = cell(value); return <span className="dbw-cell" title={text} onDoubleClick={() => copyValue(value)}>{text}</span>; },
 			}));
-			return [{ title: "#", key: "__row", width: 42, render: (_: unknown, __: unknown, index: number) => <span className="dbw-rownum">{index + 1}</span> }, ...mapped];
+			return [{ title: "#", key: "__row", width: 44, render: (_: unknown, __: unknown, index: number) => <span className="dbw-rownum">{index + 1}</span> }, ...mapped];
 		}
 		const keys = page?.rows[0] ? Object.keys(page.rows[0]) : [];
-		return keys.map((key) => ({ title: key, dataIndex: key, key, ellipsis: true, render: (value: unknown) => cell(value) }));
+		return keys.map((key) => ({ title: key, dataIndex: key, key, ellipsis: true, width: COLUMN_WIDTH, render: (value: unknown) => cell(value) }));
 	}, [page]);
 
 	const sqlColumns: ColumnsType<Record<string, unknown>> = useMemo(() => {
 		const keys = result?.columns.length ? result.columns : (result?.rows[0] ? Object.keys(result.rows[0]) : []);
-		return keys.map((key) => ({ title: key, dataIndex: key, key, ellipsis: true, render: (value: unknown) => <span onDoubleClick={() => copyValue(value)}>{cell(value)}</span> }));
+		return keys.map((key) => ({
+			title: <span className="dbw-col-head"><span className="dbw-col-name">{key}</span></span>,
+			dataIndex: key, key, ellipsis: true, width: 176,
+			render: (value: unknown) => { const text = cell(value); return <span className="dbw-cell" title={text} onDoubleClick={() => copyValue(value)}>{text}</span>; },
+		}));
 	}, [result]);
 
 	const indexOrigin = (value?: string): string => ({ c: "索引", u: "唯一约束", pk: "主键" }[value ?? ""] ?? value ?? "—");
@@ -434,8 +456,8 @@ export function AntdWorkbench(): React.JSX.Element {
 					</div>
 					<div className="dbw-grid-wrap">
 					<Table
-						size="small" bordered sticky rowKey={(_, index) => String(index)} columns={dataColumns}
-						dataSource={page?.rows ?? []} pagination={false} scroll={{ x: "max-content" }} loading={loading === "rows"}
+						size="small" bordered tableLayout="fixed" rowKey={(_, index) => String(index)} columns={dataColumns}
+						dataSource={page?.rows ?? []} pagination={false} loading={loading === "rows"}
 						locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={table ? "没有数据" : (narrow ? "点击「对象」选择表" : "从左侧选择表或视图")} /> }}
 					/>
 					</div>
@@ -500,7 +522,7 @@ export function AntdWorkbench(): React.JSX.Element {
 						</Flex>
 					) : null}
 					{result ? (
-						<Flex vertical gap={6}>
+						<div className="dbw-sql-result">
 							<Flex justify="space-between" align="center">
 								<Space size={6}>
 									<Tag color="blue">{result.rowCount} 行</Tag>
@@ -508,8 +530,14 @@ export function AntdWorkbench(): React.JSX.Element {
 								</Space>
 								<Button size="small" type="text" icon={<DownloadOutlined />} onClick={() => download(activeName + "-query.csv", csvOf(result.columns.length ? result.columns : Object.keys(result.rows[0] ?? {}), result.rows))}>CSV</Button>
 							</Flex>
-							<Table size="small" bordered rowKey={(_, index) => String(index)} columns={sqlColumns} dataSource={result.rows} pagination={false} scroll={{ x: "max-content" }} />
-						</Flex>
+							<div className="dbw-grid-wrap">
+								<Table
+									size="small" bordered tableLayout="fixed" rowKey={(_, index) => String(index)}
+									columns={sqlColumns} dataSource={result.rows}
+									pagination={{ size: "small", defaultPageSize: 50, pageSizeOptions: [50, 100, 200], showSizeChanger: true, showTotal: (total) => total + " 行" }}
+								/>
+							</div>
+						</div>
 					) : null}
 				</Flex>
 			),
@@ -525,7 +553,7 @@ export function AntdWorkbench(): React.JSX.Element {
 						<div className="dbw-tree-body">
 							<Tree
 								blockNode showIcon treeData={treeData} selectedKeys={active && table ? ["tb:" + database + ":" + table] : []}
-								expandedKeys={search.trim() !== "" ? databases.map((db) => "db:" + db) : expandedKeys}
+								expandedKeys={deferredSearch.trim() !== "" ? databases.map((db) => "db:" + db) : expandedKeys}
 								onSelect={(keys) => {
 									const key = String(keys[0] ?? "");
 									if (!key.startsWith("tb:")) return;
@@ -755,3 +783,6 @@ export function AntdWorkbench(): React.JSX.Element {
 		</div>
 	);
 }
+
+// 宿主侧栏重渲染（流式输出、拖拽、页签切换）不应该带着整张数据表一起重算。
+export const AntdWorkbench = React.memo(Workbench);
