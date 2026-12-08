@@ -1,10 +1,9 @@
 /**
- * 右侧栏入口：antd 数据库工作台。主题令牌从宿主 --dsw-alias-* 解析。
+ * 右侧栏入口：数据库工作台。组件与样式自带，不引入组件库——
+ * 插件 bundle 每次打开 DSH 都要解析一遍，体积直接换算成首屏卡顿。
  */
-import React, { useEffect, useLayoutEffect, useMemo, useSyncExternalStore } from "react";
-import { App as AntdApp, ConfigProvider, theme as antdTheme } from "antd";
-import zhCN from "antd/locale/zh_CN";
-import { AntdWorkbench } from "./AntdWorkbench";
+import React, { useEffect, useSyncExternalStore } from "react";
+import { DatabaseWorkbench } from "./workbench";
 import { getWorkbenchTheme, subscribeWorkbenchTheme } from "./theme";
 import css from "./workbench.css";
 
@@ -20,24 +19,14 @@ function ensureStyle(): void {
 	styleInjected = true;
 }
 
-// 宿主在流式输出时会频繁重渲染插槽；这里必须自带缓存，否则每次渲染都要重新
-// 解析 CSS 变量（6 次强制样式计算）并生成一套全新的 antd 令牌，整套组件跟着重算。
+// 宿主在流式输出时会频繁重渲染插槽；Body 必须自带缓存，否则每次都重算主题变量。
 function Body(): React.JSX.Element {
 	useEffect(() => { ensureStyle(); }, []);
-	const { dark, solidBackground, tokens } = useSyncExternalStore(subscribeWorkbenchTheme, getWorkbenchTheme, getWorkbenchTheme);
-	useLayoutEffect(() => { document.documentElement.style.setProperty("--dbw-solid-bg", solidBackground); }, [solidBackground]);
-	const config = useMemo(() => ({
-		algorithm: [dark ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm, antdTheme.compactAlgorithm],
-		token: tokens,
-	}), [dark, tokens]);
+	const theme = useSyncExternalStore(subscribeWorkbenchTheme, getWorkbenchTheme, getWorkbenchTheme);
 	return (
-		<ConfigProvider locale={zhCN} theme={config}>
-			<AntdApp className="dbw-app-root">
-				<div className="dbw-host">
-					<AntdWorkbench />
-				</div>
-			</AntdApp>
-		</ConfigProvider>
+		<div className="dbw-host" style={theme.vars as React.CSSProperties} data-theme={theme.dark ? "dark" : "light"}>
+			<DatabaseWorkbench />
+		</div>
 	);
 }
 
