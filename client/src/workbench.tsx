@@ -266,7 +266,7 @@ function Grid<T>(props: {
 }): React.JSX.Element {
 	const { columns, rows, rowNumber = true, selectedIndex, onRowClick, empty, loading, resetKey } = props;
 	const scroller = useRef<HTMLDivElement>(null);
-	const { start, end } = useWindow(rows.length, ROW_HEIGHT, scroller, 8);
+	const { start, end } = useWindow(rows.length, ROW_HEIGHT, scroller, 4);
 
 	// 列也做窗口化：宿主拖动分栏时会对整棵文档强制重算样式，节点越少越跟手。
 	const offsets = useMemo(() => {
