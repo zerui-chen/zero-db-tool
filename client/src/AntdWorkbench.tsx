@@ -382,6 +382,21 @@ function Workbench(): React.JSX.Element {
 		return nodes;
 	}, [databases, tablesByDb, deferredSearch]);
 
+	// 对象树虚拟滚动：几百张表时只挂载可视区节点，切连接不再一次性渲染整棵树。
+	// 用 callback ref 而不是 useEffect：空状态时对象树还没渲染，effect 拿不到节点也不会再重跑。
+	const treeObserverRef = useRef<ResizeObserver | null>(null);
+	const [treeBodyHeight, setTreeBodyHeight] = useState(0);
+	const attachTreeBody = useCallback((node: HTMLDivElement | null) => {
+		treeObserverRef.current?.disconnect();
+		treeObserverRef.current = null;
+		if (!node) return;
+		const measure = () => setTreeBodyHeight(Math.max(120, Math.round(node.getBoundingClientRect().height)));
+		measure();
+		const observer = new ResizeObserver(measure);
+		observer.observe(node);
+		treeObserverRef.current = observer;
+	}, []);
+
 	// 固定列宽 + 单表布局：表头与数据在同一张表格里，横向滚动时列名不会和数据错位。
 	const COLUMN_WIDTH = 176;
 	const dataColumns: ColumnsType<Record<string, unknown>> = useMemo(() => {
@@ -550,8 +565,9 @@ function Workbench(): React.JSX.Element {
 							<span className="dbw-section-label">对象</span>
 							<Input size="small" variant="filled" allowClear prefix={<SearchOutlined />} placeholder="搜索表" value={search} onChange={(event) => setSearch(event.target.value)} />
 						</div>
-						<div className="dbw-tree-body">
+						<div className="dbw-tree-body" ref={attachTreeBody}>
 							<Tree
+								height={treeBodyHeight || undefined}
 								blockNode showIcon treeData={treeData} selectedKeys={active && table ? ["tb:" + database + ":" + table] : []}
 								expandedKeys={deferredSearch.trim() !== "" ? databases.map((db) => "db:" + db) : expandedKeys}
 								onSelect={(keys) => {

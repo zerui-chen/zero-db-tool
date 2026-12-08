@@ -42,9 +42,12 @@
 	font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase;
 	color: var(--dsw-alias-label-secondary, #888); white-space: nowrap;
 }
-.dbw-tree-body { flex: 1; min-height: 0; overflow: auto; padding: 0 6px 10px; }
-.dbw-tree-body::-webkit-scrollbar { width: 8px; }
-.dbw-tree-body::-webkit-scrollbar-thumb { background: var(--dsh-scrollbar-thumb, rgb(0 0 0 / 20%)); border-radius: 8px; }
+/* 虚拟滚动：滚动条交给 antd 的 .ant-tree-list-holder，外层只负责量高度。 */
+.dbw-tree-body { flex: 1; min-height: 0; overflow: hidden; padding: 0 6px 0; }
+/* rc-virtual-list 默认 overflow-y: hidden，会让滚动条消失；显式改回 auto，滚轮与拖拽都可用。 */
+.dbw-tree-body .ant-tree-list-holder { overflow-y: auto !important; }
+.dbw-tree-body .ant-tree-list-holder::-webkit-scrollbar { width: 8px; }
+.dbw-tree-body .ant-tree-list-holder::-webkit-scrollbar-thumb { background: var(--dsh-scrollbar-thumb, rgb(0 0 0 / 20%)); border-radius: 8px; }
 
 .dbw-main { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
 .dbw-main-head {
