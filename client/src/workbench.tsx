@@ -249,6 +249,8 @@ export type Column<T> = {
 	head?: React.ReactNode;
 	render: (row: T, index: number) => React.ReactNode;
 	title?: (row: T) => string;
+	/** 双击单元格时的动作；放在列上是为了让单元格里只留一个文本节点。 */
+	copy?: (row: T) => void;
 };
 
 function Grid<T>(props: {
@@ -265,6 +267,39 @@ function Grid<T>(props: {
 	const { columns, rows, rowNumber = true, selectedIndex, onRowClick, empty, loading, resetKey } = props;
 	const scroller = useRef<HTMLDivElement>(null);
 	const { start, end } = useWindow(rows.length, ROW_HEIGHT, scroller, 8);
+
+	// 列也做窗口化：宿主拖动分栏时会对整棵文档强制重算样式，节点越少越跟手。
+	const offsets = useMemo(() => {
+		const out: number[] = [0];
+		for (const column of columns) out.push((out[out.length - 1] ?? 0) + (column.width ?? COLUMN_WIDTH));
+		return out;
+	}, [columns]);
+	const [colRange, setColRange] = useState({ start: 0, end: Math.min(columns.length, 8) });
+	const measureColumns = useCallback(() => {
+		const node = scroller.current;
+		if (!node) return;
+		const left = node.scrollLeft - (rowNumber ? ROWNUM_WIDTH : 0);
+		const right = left + node.clientWidth;
+		let first = 0;
+		while (first < columns.length - 1 && (offsets[first + 1] ?? 0) <= left) first += 1;
+		let last = first;
+		while (last < columns.length && (offsets[last] ?? 0) < right) last += 1;
+		const next = { start: Math.max(0, first - 1), end: Math.min(columns.length, last + 1) };
+		setColRange((previous) => (previous.start === next.start && previous.end === next.end ? previous : next));
+	}, [columns.length, offsets, rowNumber, scroller]);
+
+	useEffect(() => {
+		const node = scroller.current;
+		if (!node) return;
+		measureColumns();
+		node.addEventListener("scroll", measureColumns, { passive: true });
+		const observer = new ResizeObserver(measureColumns);
+		observer.observe(node);
+		return () => {
+			node.removeEventListener("scroll", measureColumns);
+			observer.disconnect();
+		};
+	}, [measureColumns, scroller]);
 
 	useLayoutEffect(() => {
 		if (scroller.current) scroller.current.scrollTop = 0;
@@ -285,9 +320,15 @@ function Grid<T>(props: {
 			<div className="dbw-grid" ref={scroller}>
 				<div className="dbw-grid-inner" style={{ width: total }}>
 					<div className="dbw-grid-head" style={{ gridTemplateColumns: template }} role="row">
-						{rowNumber ? <div className="dbw-gh" data-align="right">#</div> : null}
-						{columns.map((column) => (
-							<div key={column.key} className="dbw-gh" data-align={column.align === "right" ? "right" : undefined} title={typeof column.label === "string" ? column.label : undefined}>
+						{rowNumber ? <div className="dbw-gh" data-align="right" style={{ gridColumnStart: 1 }}>#</div> : null}
+						{columns.slice(colRange.start, colRange.end).map((column, offset) => (
+							<div
+								key={column.key}
+								className="dbw-gh"
+								data-align={column.align === "right" ? "right" : undefined}
+								title={typeof column.label === "string" ? column.label : undefined}
+								style={{ gridColumnStart: (rowNumber ? 1 : 0) + colRange.start + offset + 1 }}
+							>
 								{column.head ?? column.label}
 							</div>
 						))}
@@ -304,9 +345,16 @@ function Grid<T>(props: {
 									style={{ height: ROW_HEIGHT, top: index * ROW_HEIGHT, gridTemplateColumns: template }}
 									onClick={onRowClick ? () => onRowClick(row, index) : undefined}
 								>
-									{rowNumber ? <div className="dbw-cell dbw-rownum">{index + 1}</div> : null}
-									{columns.map((column) => (
-										<div key={column.key} className="dbw-cell" data-align={column.align === "right" ? "right" : undefined} title={column.title ? column.title(row) : undefined}>
+									{rowNumber ? <div className="dbw-cell dbw-rownum" style={{ gridColumnStart: 1 }}>{index + 1}</div> : null}
+									{columns.slice(colRange.start, colRange.end).map((column, offset) => (
+										<div
+											key={column.key}
+											className="dbw-cell"
+											style={{ gridColumnStart: (rowNumber ? 1 : 0) + colRange.start + offset + 1 }}
+											data-align={column.align === "right" ? "right" : undefined}
+											title={column.title ? column.title(row) : undefined}
+											onDoubleClick={column.copy ? () => column.copy?.(row) : undefined}
+										>
 											{column.render(row, index)}
 										</div>
 									))}
@@ -930,12 +978,10 @@ function Workbench(): React.JSX.Element {
 				</span>
 			),
 			title: (row: Record<string, unknown>) => cell(row[column.name]),
+			copy: (row: Record<string, unknown>) => copyValue(row[column.name]),
 			render: (row: Record<string, unknown>) => {
 				const value = row[column.name];
-				const text = cell(value);
-				return value === null || value === undefined
-					? <span className="dbw-null">NULL</span>
-					: <span style={{ overflow: "hidden", textOverflow: "ellipsis" }} onDoubleClick={() => copyValue(value)}>{text}</span>;
+				return value === null || value === undefined ? <span className="dbw-null">NULL</span> : cell(value);
 			},
 		}));
 	}, [page, copyValue]);
@@ -947,7 +993,8 @@ function Workbench(): React.JSX.Element {
 			label: name,
 			width: estimateWidth(name, result?.rows ?? EMPTY_ROWS),
 			title: (row: Record<string, unknown>) => cell(row[name]),
-			render: (row: Record<string, unknown>) => <span style={{ overflow: "hidden", textOverflow: "ellipsis" }} onDoubleClick={() => copyValue(row[name])}>{cell(row[name])}</span>,
+			copy: (row: Record<string, unknown>) => copyValue(row[name]),
+			render: (row: Record<string, unknown>) => cell(row[name]),
 		}));
 	}, [result, copyValue]);
 
@@ -1288,5 +1335,6 @@ function Workbench(): React.JSX.Element {
 	);
 }
 
-export const DatabaseWorkbench = React.memo(Workbench);
+/** 宿主在拖动分栏、流式输出时会整棵树重渲染；组件不接任何 props，直接屏蔽外部重渲染。 */
+export const DatabaseWorkbench = React.memo(Workbench, () => true);
 export { IconTable, IconColumns, IconCode };

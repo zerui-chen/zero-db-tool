@@ -34,8 +34,8 @@ function Title(): React.JSX.Element {
 	return <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>数据库</span>;
 }
 
-const BodyView = React.memo(Body);
-const TitleView = React.memo(Title);
+const BodyView = React.memo(Body, () => true);
+const TitleView = React.memo(Title, () => true);
 
 export const inject = ["slots", "sidebarRightTabs"];
 

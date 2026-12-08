@@ -461,6 +461,8 @@
 	border: 1px solid var(--dbw-border-soft);
 	border-radius: 8px;
 	overscroll-behavior: contain;
+	/* 宿主拖动分栏时会强制刷新样式；隔离后重算与重绘不必扩散到整棵网格。 */
+	contain: layout paint;
 }
 
 .dbw-grid-inner { position: relative; min-width: 100%; }
@@ -508,8 +510,8 @@
 .dbw-row[data-active="true"] { background: var(--dbw-sel); }
 
 .dbw-cell {
-	display: flex;
-	align-items: center;
+	display: block;
+	line-height: 27px;
 	padding: 0 8px;
 	border-right: 1px solid var(--dbw-border-soft);
 	overflow: hidden;
@@ -519,10 +521,10 @@
 }
 
 .dbw-cell:last-child { border-right: 0; }
-.dbw-cell[data-align="right"] { justify-content: flex-end; }
+.dbw-cell[data-align="right"] { text-align: right; }
 
 .dbw-rownum {
-	justify-content: flex-end;
+	text-align: right;
 	color: var(--dbw-muted);
 	font-size: 11px;
 	background: transparent;
