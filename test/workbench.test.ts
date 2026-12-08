@@ -31,6 +31,29 @@ afterEach(async () => {
 	await rm(root, { recursive: true, force: true });
 });
 
+describe("per-database sessions", () => {
+	it("reuses one session per database instead of opening a new connection each time", async () => {
+		const first = await registry.connect("main", "tenant_a");
+		const second = await registry.connect("main", "tenant_a");
+		expect(second).toBe(first);
+		expect(registry.handleCounts()).toEqual({ primary: 0, overrides: 1 });
+	});
+
+	it("bounds the sessions it keeps open so a browse cannot exhaust max_connections", async () => {
+		for (let index = 0; index < 12; index += 1) {
+			await registry.connect("main", "tenant_" + index);
+		}
+		expect(registry.handleCounts().overrides).toBe(4);
+	});
+
+	it("drops every session when the connection is evicted", async () => {
+		await registry.connect("main", "tenant_a");
+		await registry.connect("main", "tenant_b");
+		registry.evict("main");
+		expect(registry.handleCounts()).toEqual({ primary: 0, overrides: 0 });
+	});
+});
+
 describe("connection registry", () => {
 	it("persists connections and never returns secrets", async () => {
 		const listed = registry.list();

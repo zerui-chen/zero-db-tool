@@ -382,9 +382,20 @@ class LocalEncryptedCredentialVault {
 	async clear(): Promise<void> { this.loaded = Promise.resolve(new Map()); try { await (await import("node:fs/promises")).unlink(this.dataFile); } catch {} }
 }
 
+function overrideKey(name: string, database: string): string {
+	return name + "\u0000" + database;
+}
+
 export class DbConnectionRegistry {
 	private configs = new Map<string, DbConnectionConfig>();
 	private handles = new Map<string, DbQueryHandle>();
+	/**
+	 * 指定库/模式时的会话。MySQL 换一个 schema 就是另一条会话，早先每次查询都新开一条且从不关闭，
+	 * 浏览几十张表就会把服务端 max_connections 用光（Too many connections）。
+	 * 这里按连接名各留少量最近使用的会话，超出的按 LRU 关闭。
+	 */
+	private overrideHandles = new Map<string, DbQueryHandle>();
+	private static readonly OVERRIDE_HANDLES_PER_CONNECTION = 4;
 	private runtimePasswords = new Map<string, string>();
 	private readonly credentialVault: LocalEncryptedCredentialVault;
 	private readonly legacyCredentialVault?: LocalEncryptedCredentialVault;
@@ -634,9 +645,17 @@ export class DbConnectionRegistry {
 
 	private closeHandle(name: string): void {
 		const handle = this.handles.get(name);
-		if (!handle) return;
-		this.handles.delete(name);
-		handle.close();
+		if (handle) {
+			this.handles.delete(name);
+			handle.close();
+		}
+		const prefix = name + "\u0000";
+		for (const key of [...this.overrideHandles.keys()]) {
+			if (!key.startsWith(prefix)) continue;
+			const session = this.overrideHandles.get(key);
+			this.overrideHandles.delete(key);
+			session?.close();
+		}
 	}
 
 	private summary(config: DbConnectionConfig): DbConnectionSummary {
@@ -820,6 +839,16 @@ export class DbConnectionRegistry {
 		await this.ensureLoaded();
 		const cached = databaseOverride ? undefined : this.handles.get(name);
 		if (cached) return cached;
+		if (databaseOverride) {
+			const key = overrideKey(name, databaseOverride);
+			const kept = this.overrideHandles.get(key);
+			if (kept) {
+				// 命中即视为最近使用，挪到末尾供 LRU 淘汰。
+				this.overrideHandles.delete(key);
+				this.overrideHandles.set(key, kept);
+				return kept;
+			}
+		}
 		const config = this.configs.get(name);
 		if (!config) {
 			throw new DbConnectionError(
@@ -828,8 +857,27 @@ export class DbConnectionRegistry {
 			);
 		}
 		const handle = await this.openHandle(config, databaseOverride);
-		if (!databaseOverride) this.handles.set(name, handle);
+		if (!databaseOverride) {
+			this.handles.set(name, handle);
+			return handle;
+		}
+		const key = overrideKey(name, databaseOverride);
+		this.overrideHandles.set(key, handle);
+		this.trimOverrideHandles(name);
 		return handle;
+	}
+
+	/** 关闭同一连接名下最旧的会话，直到回到上限。 */
+	private trimOverrideHandles(name: string): void {
+		const prefix = name + "\u0000";
+		const keys = [...this.overrideHandles.keys()].filter((key) => key.startsWith(prefix));
+		while (keys.length > DbConnectionRegistry.OVERRIDE_HANDLES_PER_CONNECTION) {
+			const oldest = keys.shift();
+			if (oldest === undefined) break;
+			const handle = this.overrideHandles.get(oldest);
+			this.overrideHandles.delete(oldest);
+			handle?.close();
+		}
 	}
 
 	/**
@@ -1029,7 +1077,14 @@ export class DbConnectionRegistry {
 	dispose(): void {
 		for (const handle of this.handles.values()) handle.close();
 		this.handles.clear();
+		for (const handle of this.overrideHandles.values()) handle.close();
+		this.overrideHandles.clear();
 		this.runtimePasswords.clear();
+	}
+
+	/** 仅用于测试：当前保活的会话数（默认库 + 指定库）。 */
+	handleCounts(): { primary: number; overrides: number } {
+		return { primary: this.handles.size, overrides: this.overrideHandles.size };
 	}
 }
 

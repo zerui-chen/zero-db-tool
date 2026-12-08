@@ -291,13 +291,27 @@ function Grid<T>(props: {
 	useEffect(() => {
 		const node = scroller.current;
 		if (!node) return;
+		let frame = 0;
+		let timer = 0;
+		const onScroll = () => {
+			if (frame) return;
+			frame = requestAnimationFrame(() => { frame = 0; measureColumns(); });
+		};
+		// 拖动分栏时宽度每帧都在变。此时沿用旧窗口即可：它是超集，多出来的列本来就在视口外；
+		// 每帧重算会让 200 多个单元格重新挂载，反而拖慢拖动。停手后再收敛到真实窗口。
+		const onResize = () => {
+			if (timer) clearTimeout(timer);
+			timer = window.setTimeout(measureColumns, 140);
+		};
 		measureColumns();
-		node.addEventListener("scroll", measureColumns, { passive: true });
-		const observer = new ResizeObserver(measureColumns);
+		node.addEventListener("scroll", onScroll, { passive: true });
+		const observer = new ResizeObserver(onResize);
 		observer.observe(node);
 		return () => {
-			node.removeEventListener("scroll", measureColumns);
+			node.removeEventListener("scroll", onScroll);
 			observer.disconnect();
+			if (frame) cancelAnimationFrame(frame);
+			if (timer) clearTimeout(timer);
 		};
 	}, [measureColumns, scroller]);
 
