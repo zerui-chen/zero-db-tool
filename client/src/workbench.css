@@ -137,7 +137,7 @@
 }
 .dbw-footer-grow { flex: 1; }
 /* 宿主的 tab 面板是 flex，这里把 antd App 与我们的根节点接上高度链。 */
-.ant-app:has(> .dbw-host) { height: 100%; display: flex; flex-direction: column; }
+.dbw-app-root { height: 100%; display: flex; flex-direction: column; }
 .dbw-host { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .dbw-app { flex: 1; min-height: 0; }
 .dbw-sql { height: 100%; min-height: 0; overflow: hidden; }
