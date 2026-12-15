@@ -7,7 +7,7 @@
  */
 
 export const READ_ONLY_LEADING_TOKENS = new Set([
-	"SELECT", "PRAGMA", "EXPLAIN", "SHOW", "DESCRIBE", "WITH",
+	"SELECT", "PRAGMA", "EXPLAIN", "SHOW", "DESCRIBE", "DESC", "WITH",
 ]);
 
 export const WRITE_LEADING_TOKENS = new Set([
@@ -111,6 +111,44 @@ export function splitStatements(sql: string): string[] {
 	return parts.map((part) => part.trim()).filter(Boolean);
 }
 
+/** Mask quoted literals/identifiers so keyword scans ignore string contents and identifier names. */
+export function maskSqlLiterals(sql: string): string {
+	let out = "";
+	let i = 0;
+	while (i < sql.length) {
+		const ch = sql[i]!;
+		if (ch !== "'" && ch !== '"' && ch !== "\u0060") {
+			out += ch;
+			i += 1;
+			continue;
+		}
+		const quote = ch;
+		out += quote;
+		i += 1;
+		while (i < sql.length) {
+			const c = sql[i]!;
+			if (c === "\\" && quote !== "\u0060" && i + 1 < sql.length) {
+				out += "  ";
+				i += 2;
+				continue;
+			}
+			if (c === quote) {
+				if (quote !== "\u0060" && sql[i + 1] === quote) {
+					out += "  ";
+					i += 2;
+					continue;
+				}
+				out += quote;
+				i += 1;
+				break;
+			}
+			out += " ";
+			i += 1;
+		}
+	}
+	return out;
+}
+
 export function leadingToken(statement: string): string {
 	const match = /^\s*([A-Za-z_][A-Za-z0-9_]*)/.exec(statement);
 	return match?.[1]?.toUpperCase() ?? "";
@@ -120,7 +158,7 @@ export function assertSingleStatement(statements: string[]): void {
 	if (statements.length > 1) {
 		throw new SqlGuardError(
 			"DB_MULTI_STATEMENT_REJECTED",
-			`sql_query accepts exactly one statement (got ${statements.length}); use sql_exec for INSERT/UPDATE batches`,
+			"sql_query accepts exactly one statement (got " + statements.length + "); use sql_exec for INSERT/UPDATE batches",
 		);
 	}
 }
@@ -135,7 +173,9 @@ export function assertWriteStatement(statement: string): "INSERT" | "UPDATE" {
 			"sql_exec rejected: only INSERT and UPDATE are allowed (got " + (token || "nothing") + ")",
 		);
 	}
-	if (/\b(?:DELETE|DROP|ALTER|TRUNCATE|CREATE|REPLACE|MERGE|GRANT|REVOKE|CALL|EXECUTE|COPY|LOAD|VACUUM|REINDEX|ATTACH|DETACH|BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE|USE)\b/i.test(bare)) {
+	const scan = maskSqlLiterals(bare).toUpperCase();
+	if (/\b(?:DELETE|DROP|ALTER|TRUNCATE|CREATE|MERGE|GRANT|REVOKE|CALL|EXECUTE|COPY|LOAD|VACUUM|REINDEX|ATTACH|DETACH|BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE|USE)\b/.test(scan)
+		|| /\bREPLACE\b(?!\s*\()/.test(scan)) {
 		throw new SqlGuardError("DB_READ_ONLY_VIOLATION", "sql_exec rejected: statement contains a forbidden mutation");
 	}
 	return token;
@@ -154,36 +194,49 @@ export function assertReadOnlyStatement(statement: string): void {
 	const token = leadingToken(bare);
 	if (!READ_ONLY_LEADING_TOKENS.has(token)) {
 		if (WRITE_LEADING_TOKENS.has(token)) {
-			throw new SqlGuardError("DB_READ_ONLY_VIOLATION", `sql_query rejected: leading token ${token} is not read-only`);
+			throw new SqlGuardError("DB_READ_ONLY_VIOLATION", "sql_query rejected: leading token " + token + " is not read-only");
 		}
 		throw new SqlGuardError(
 			"DB_READ_ONLY_VIOLATION",
-			`sql_query rejected: statement must start with SELECT/PRAGMA/EXPLAIN/SHOW/DESCRIBE/WITH (got ${token || "nothing"})`,
+			"sql_query rejected: statement must start with SELECT/PRAGMA/EXPLAIN/SHOW/DESCRIBE/DESC/WITH (got " + (token || "nothing") + ")",
 		);
 	}
-	const folded = bare.toUpperCase();
-	if (/\bFOR\s+UPDATE\b/.test(folded) || /\bFOR\s+SHARE\b/.test(folded)) {
+	// SHOW / DESCRIBE / DESC 是纯元数据语句，语法里带 CREATE（SHOW CREATE TABLE）是合法的。
+	if (token === "SHOW" || token === "DESCRIBE" || token === "DESC") return;
+	const folded = maskSqlLiterals(bare).toUpperCase();
+	if (/\bFOR\s+(?:NO\s+KEY\s+)?UPDATE\b/.test(folded) || /\bFOR\s+(?:KEY\s+)?SHARE\b/.test(folded) || /\bLOCK\s+IN\s+SHARE\s+MODE\b/.test(folded)) {
 		throw new SqlGuardError("DB_READ_ONLY_VIOLATION", "sql_query rejected: FOR UPDATE / FOR SHARE locking clauses are not read-only");
 	}
-	if (/\bSELECT\b[^;]*\bINTO\b/.test(folded)) {
+	if (/\bINTO\b/.test(folded)) {
 		throw new SqlGuardError("DB_READ_ONLY_VIOLATION", "sql_query rejected: SELECT ... INTO creates a table");
 	}
+	const writeVerb = /\b(?:INSERT|UPDATE|DELETE|MERGE|REPLACE|CREATE|DROP|ALTER|TRUNCATE|GRANT|REVOKE|CALL|EXECUTE|DO|COPY|LOAD|VACUUM|REINDEX|ATTACH|DETACH|BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE|SET|USE)\b(?!\s*\()/;
 	if (token === "WITH") {
-		if (/\)\s*(INSERT|UPDATE|DELETE|MERGE|REPLACE)\b/.test(folded) || /\bAS\s*\(\s*(INSERT|UPDATE|DELETE|MERGE|REPLACE)\b/.test(folded)) {
+		if (/\)\s*(?:INSERT|UPDATE|DELETE|MERGE|REPLACE)\b/.test(folded) || /\bAS\s*\(\s*(?:INSERT|UPDATE|DELETE|MERGE|REPLACE)\b/.test(folded)) {
 			throw new SqlGuardError("DB_READ_ONLY_VIOLATION", "sql_query rejected: data-modifying CTE (WITH ... INSERT/UPDATE/DELETE)");
 		}
-		if (/\b(INSERT|UPDATE|DELETE|MERGE|REPLACE)\b/.test(folded)) {
+		if (writeVerb.test(folded)) {
 			throw new SqlGuardError("DB_READ_ONLY_VIOLATION", "sql_query rejected: data-modifying statement inside WITH");
 		}
 	}
+	if (token === "EXPLAIN") {
+		if (writeVerb.test(folded)) {
+			throw new SqlGuardError("DB_READ_ONLY_VIOLATION", "sql_query rejected: EXPLAIN may execute data-modifying statements (only read statements can be explained)");
+		}
+	}
 	if (token === "PRAGMA") {
-		if (/^PRAGMA\s+[A-Za-z0-9_.]+\s*=/.test(bare.trim().toUpperCase())) {
+		const trimmed = folded.trim();
+		if (/^PRAGMA\s+[A-Z0-9_.]+\s*=/.test(trimmed)) {
 			throw new SqlGuardError("DB_READ_ONLY_VIOLATION", "sql_query rejected: PRAGMA assignment writes configuration");
 		}
 		// Call-form is read-only only for SQLite's table-valued pragmas; the rest may set state.
-		const callForm = /^PRAGMA\s+([A-Za-z0-9_.]+)\s*\(/i.exec(bare.trim());
-		if (callForm && !READ_ONLY_PRAGMA_CALLS.has(callForm[1]!.toLowerCase())) {
+		const callForm = /^PRAGMA\s+([A-Z0-9_.]+)\s*\(/.exec(trimmed);
+		const pragmaName = callForm?.[1]?.split(".").pop()?.toLowerCase() ?? "";
+		if (callForm && !READ_ONLY_PRAGMA_CALLS.has(pragmaName)) {
 			throw new SqlGuardError("DB_READ_ONLY_VIOLATION", "sql_query rejected: PRAGMA call-form assignment writes configuration");
+		}
+		if (!callForm && /^PRAGMA\s+(?:[A-Z0-9_]+\.)?(?:JOURNAL_MODE|WAL_CHECKPOINT|OPTIMIZE|FOREIGN_KEYS|WRITABLE_SCHEMA|SHRINK_MEMORY|INCREMENTAL_VACUUM|ANALYZE)\b/.test(trimmed)) {
+			throw new SqlGuardError("DB_READ_ONLY_VIOLATION", "sql_query rejected: writable PRAGMA is not read-only");
 		}
 	}
 }

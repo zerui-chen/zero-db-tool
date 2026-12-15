@@ -18,7 +18,7 @@ import os from "node:os";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createCipheriv, createDecipheriv, createHash, randomBytes, scryptSync } from "node:crypto";
-import { isDbConnectionLoss } from "./sql-guard.js";
+import { isDbConnectionLoss, leadingToken, maskSqlLiterals, splitStatements, stripSqlComments } from "./sql-guard.js";
 
 /** Atomic 0600 JSON write; the Console app-data helper is not available inside a DSH plugin. */
 async function writeSecureJson(filePath: string, value: unknown): Promise<void> {
@@ -278,41 +278,48 @@ function normalizeConnectionInput(input: DbConnectionInput): DbConnectionConfig 
 }
 /** Fail-closed SQL gate shared by every driver query handle. */
 export function assertDatabaseWriteSql(sql: string): "INSERT" | "UPDATE" {
-	let executable = sql
-		.replace(/--[^\r\n]*/g, " ")
-		.replace(/\/\*[\s\S]*?\*\//g, " ")
-		.replace(/'(?:''|[^'])*'/g, "''")
-		.trim();
-	const statements = executable.split(";").map((part) => part.trim()).filter(Boolean);
+	const statements = splitStatements(stripSqlComments(sql ?? ""));
 	if (statements.length === 0) throw new DbConnectionError("DB_READ_ONLY_VIOLATION", "database write is empty");
 	let first: "INSERT" | "UPDATE" | undefined;
 	for (const statement of statements) {
-		const token = /^([A-Za-z_][A-Za-z0-9_]*)/.exec(statement)?.[1]?.toUpperCase();
-		if (token !== "INSERT" && token !== "UPDATE") throw new DbConnectionError("DB_READ_ONLY_VIOLATION", "database writes allow only INSERT or UPDATE (got " + (token || "unknown") + ")");
+		const token = leadingToken(statement);
+		if (token !== "INSERT" && token !== "UPDATE") {
+			throw new DbConnectionError("DB_READ_ONLY_VIOLATION", "database writes allow only INSERT or UPDATE (got " + (token || "unknown") + ")");
+		}
 		first ??= token;
 	}
 	return first!;
 }
 
 export function assertDatabaseReadOnlySql(sql: string): void {
-	let executable = sql
-		.replace(/--[^\r\n]*/g, " ")
-		.replace(/\/\*[\s\S]*?\*\//g, " ")
-		.replace(/'(?:''|[^'])*'/g, "''")
-		.trim();
-	const statements = executable.split(";").map((part) => part.trim()).filter(Boolean);
-	if (statements.length !== 1) throw new DbConnectionError("DB_READ_ONLY_VIOLATION", "database access is read-only; multiple SQL statements are forbidden");
-	executable = statements[0] ?? "";
-	const token = /^([A-Za-z_][A-Za-z0-9_]*)/.exec(executable)?.[1]?.toUpperCase() ?? "";
+	const statements = splitStatements(stripSqlComments(sql ?? ""));
+	if (statements.length !== 1) {
+		throw new DbConnectionError("DB_READ_ONLY_VIOLATION", "database access is read-only; multiple SQL statements are forbidden");
+	}
+	const executable = statements[0]!.trim();
+	const token = leadingToken(executable);
 	if (!["SELECT", "SHOW", "DESCRIBE", "DESC", "EXPLAIN", "WITH", "PRAGMA"].includes(token)) {
-		throw new DbConnectionError("DB_READ_ONLY_VIOLATION", `database access is read-only; ${token || "unknown"} statements are forbidden`);
+		throw new DbConnectionError("DB_READ_ONLY_VIOLATION", "database access is read-only; " + (token || "unknown") + " statements are forbidden");
 	}
-	const folded = executable.toUpperCase();
-	if (/\b(INSERT|UPDATE|DELETE|REPLACE|MERGE|CREATE|DROP|ALTER|TRUNCATE|GRANT|REVOKE|CALL|EXECUTE|COPY|LOAD|VACUUM|REINDEX|ATTACH|DETACH|BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE|SET|USE|INTO)\b/.test(folded) || /\bFOR\s+(UPDATE|SHARE)\b/.test(folded)) {
+	// SHOW / DESCRIBE / DESC 是纯元数据语句，语法本身会包含 CREATE（SHOW CREATE TABLE）。
+	if (token === "SHOW" || token === "DESCRIBE" || token === "DESC") return;
+	const folded = maskSqlLiterals(executable).toUpperCase();
+	if (/\bFOR\s+(?:NO\s+KEY\s+)?UPDATE\b/.test(folded) || /\bFOR\s+(?:KEY\s+)?SHARE\b/.test(folded) || /\bLOCK\s+IN\s+SHARE\s+MODE\b/.test(folded)) {
+		throw new DbConnectionError("DB_READ_ONLY_VIOLATION", "database access is read-only; locking reads are forbidden");
+	}
+	if (/\bINTO\b/.test(folded)) {
+		throw new DbConnectionError("DB_READ_ONLY_VIOLATION", "database access is read-only; SELECT ... INTO writes tables or files and is forbidden");
+	}
+	if (token === "PRAGMA") {
+		if (/=/.test(folded) || /^PRAGMA\s+(?:[A-Z0-9_]+\.)?(?:JOURNAL_MODE|WAL_CHECKPOINT|OPTIMIZE|FOREIGN_KEYS|WRITABLE_SCHEMA|SHRINK_MEMORY|INCREMENTAL_VACUUM|ANALYZE)\b/.test(folded)) {
+			throw new DbConnectionError("DB_READ_ONLY_VIOLATION", "database access is read-only; writable PRAGMA statements are forbidden");
+		}
+		return;
+	}
+	if (token === "SELECT") return;
+	// WITH / EXPLAIN 可能包含可执行写语句的分支；连接层再做一次兜底。
+	if (/\b(?:INSERT|UPDATE|DELETE|MERGE|REPLACE|CREATE|DROP|ALTER|TRUNCATE|GRANT|REVOKE|CALL|EXECUTE|DO|COPY|LOAD|VACUUM|REINDEX|ATTACH|DETACH|BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE|SET|USE)\b(?!\s*\()/.test(folded)) {
 		throw new DbConnectionError("DB_READ_ONLY_VIOLATION", "database access is read-only; write, DDL, transaction, locking, and privilege statements are forbidden");
-	}
-	if (token === "PRAGMA" && (/=/.test(executable) || /^PRAGMA\s+(JOURNAL_MODE|WAL_CHECKPOINT|OPTIMIZE|FOREIGN_KEYS|WRITABLE_SCHEMA)\b/i.test(executable))) {
-		throw new DbConnectionError("DB_READ_ONLY_VIOLATION", "database access is read-only; writable PRAGMA statements are forbidden");
 	}
 }
 

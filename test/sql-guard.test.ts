@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { assertDatabaseReadOnlySql } from "../src/connections.js";
 import {
 	assertReadOnlyStatement,
 	assertSingleStatement,
@@ -38,6 +39,33 @@ describe("read-only guard", () => {
 		expect(() => assertReadOnlyStatement("PRAGMA table_info(users)")).not.toThrow();
 	});
 
+	it("allows metadata statements whose syntax contains write keywords", () => {
+		expect(() => assertReadOnlyStatement("SHOW CREATE TABLE users")).not.toThrow();
+		expect(() => assertReadOnlyStatement("DESC users")).not.toThrow();
+		expect(() => assertDatabaseReadOnlySql("SHOW CREATE TABLE users")).not.toThrow();
+		expect(() => assertDatabaseReadOnlySql("SHOW CREATE VIEW v")).not.toThrow();
+		expect(() => assertDatabaseReadOnlySql("DESCRIBE users")).not.toThrow();
+		expect(() => assertDatabaseReadOnlySql("SHOW CREATE TABLE users; DROP TABLE x")).toThrow(/multiple SQL statements/);
+		expect(() => assertDatabaseReadOnlySql("EXPLAIN DELETE FROM users")).toThrow(/forbidden/);
+	});
+
+	it("does not reject read queries whose text contains write-like words", () => {
+		expect(() => assertReadOnlyStatement("SELECT REPLACE(name, 'a', 'b') FROM users")).not.toThrow();
+		expect(() => assertDatabaseReadOnlySql("SELECT REPLACE(name, 'a', 'b') FROM users")).not.toThrow();
+		expect(() => assertDatabaseReadOnlySql("SELECT 'DELETE FROM users; INTO' AS note FROM users")).not.toThrow();
+		expect(() => assertDatabaseReadOnlySql("SELECT \"insert\", \"update\", \"delete\" FROM t")).not.toThrow();
+		expect(() => assertDatabaseReadOnlySql("PRAGMA main.table_info(users)")).not.toThrow();
+		expect(() => assertReadOnlyStatement("PRAGMA main.table_info(users)")).not.toThrow();
+	});
+
+	it("keeps semantic write checks at the connection layer", () => {
+		expect(() => assertDatabaseReadOnlySql("SELECT * FROM users FOR UPDATE")).toThrow(/locking/);
+		expect(() => assertDatabaseReadOnlySql("SELECT * INTO copy FROM users")).toThrow(/INTO/);
+		expect(() => assertDatabaseReadOnlySql("WITH x AS (DELETE FROM users RETURNING *) SELECT 1")).toThrow(/forbidden/);
+		expect(() => assertDatabaseReadOnlySql("EXPLAIN ANALYZE DELETE FROM users")).toThrow(/forbidden/);
+		expect(() => assertDatabaseReadOnlySql("PRAGMA journal_mode = WAL")).toThrow(/writable PRAGMA/);
+	});
+
 	it("rejects writes, locking reads and multi-statement inputs", () => {
 		expect(() => assertReadOnlyStatement("DELETE FROM users")).toThrow(/not read-only/);
 		expect(() => assertReadOnlyStatement("SELECT * FROM users FOR UPDATE")).toThrow(/locking/);
@@ -56,5 +84,8 @@ describe("write guard", () => {
 		expect(assertWriteStatement("update t set a = 1")).toBe("UPDATE");
 		expect(() => assertWriteStatement("DELETE FROM t")).toThrow(/only INSERT and UPDATE/);
 		expect(() => assertWriteStatement("INSERT INTO t SELECT * FROM t2; DROP TABLE t2")).toThrow(/forbidden mutation/);
+		expect(assertWriteStatement("UPDATE t SET name = REPLACE(name, 'a', 'b')")).toBe("UPDATE");
+		expect(assertWriteStatement("UPDATE t SET note = 'DROP TABLE t'")).toBe("UPDATE");
+		expect(() => assertWriteStatement("UPDATE t SET x = 1; REPLACE INTO t SELECT * FROM u")).toThrow(/forbidden mutation/);
 	});
 });
