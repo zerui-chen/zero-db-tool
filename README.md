@@ -6,6 +6,7 @@ DeepSeek Harness 的数据库工作台：连接下拉 + 对象树 + 数据/结�
 - **界面侧**：右侧栏 DBeaver 风格工作台——连接下拉、可拖拽对象树（库 → 表/视图）、数据/结构/SQL 页签、CSV 导出、SQL 历史、双击单元格复制
 - **引擎**：SQLite / PostgreSQL / MySQL
 - **数据**：`<我的文档>/DSH/zero-db-tool`（`ZERO_DB_TOOL_DIR` 可覆盖），密码 AES-256-GCM 加密
+- **兼容**：DSH 0.2.x / 0.3.x（`engines.dsh`），Node.js >= 22
 
 ## 安装
 
